@@ -1,10 +1,27 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useMemo } from 'react';
 import api, { apiErrorMessage } from './api';
 import './App.css';
-import {
-  PieChart, Pie, Cell, ResponsiveContainer,
-  Tooltip, BarChart, Bar, XAxis, YAxis, CartesianGrid
-} from 'recharts';
+
+// Recharts is split into its own chunk by Charts.jsx (see React.lazy below).
+const Chart = lazy(() => import('./Charts'));
+const ChartFallback = () => (
+  <div style={{ height: '100%', display: 'grid', placeItems: 'center', fontSize: 13, color: 'var(--muted)' }}>
+    Loading chart…
+  </div>
+);
+const SkeletonList = ({ rows = 3 }) => (
+  <div className="skeleton-list" aria-hidden="true">
+    {Array.from({ length: rows }).map((_, i) => (
+      <div key={i} className="skeleton-row">
+        <div className="skeleton sk-tile" />
+        <div className="skeleton-lines">
+          <div className="skeleton sk-line" />
+          <div className="skeleton sk-line short" />
+        </div>
+      </div>
+    ))}
+  </div>
+);
 
 // /api works in development (Vite proxy) and on Vercel (service rewrite).
 // The HTTP-only session cookie is sent automatically; there is no token to keep
@@ -82,6 +99,7 @@ function App() {
   const [receipt, setReceipt] = useState(null);
   const [toasts, setToasts] = useState([]);
   const [loadError, setLoadError] = useState('');
+  const [loadingData, setLoadingData] = useState(true);
   const [checkingOut, setCheckingOut] = useState(false);
   const [finishingId, setFinishingId] = useState(null);
 
@@ -193,14 +211,14 @@ function App() {
   };
 
   useEffect(() => {
-    if (session !== 'in') return;
-    fetchGoals();
-    fetchRewards();
-    fetchProducts();
-    fetchCategories();
-    fetchCircles();
-    fetchCart();
-    fetchOrders();
+    if (session !== 'in') return undefined;
+    let cancelled = false;
+    setLoadingData(true);
+    Promise.allSettled([
+      fetchGoals(), fetchRewards(), fetchProducts(), fetchCategories(),
+      fetchCircles(), fetchCart(), fetchOrders(),
+    ]).then(() => { if (!cancelled) setLoadingData(false); });
+    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session]);
 
@@ -311,6 +329,7 @@ function App() {
     setReceipt(null);
     setSpotlight(null);
     setCurrentPage('dashboard');
+    setLoadingData(true);
   };
 
   const resetGoals = async () => {
@@ -916,7 +935,9 @@ function App() {
                       </div>
                     );
                   })}
-                  {goals.length === 0 && <div className="empty">No goals yet. Add one above to start saving.</div>}
+                  {loadingData && goals.length === 0
+                    ? <SkeletonList rows={3} />
+                    : goals.length === 0 && <div className="empty">No goals yet. Add one above to start saving.</div>}
                 </div>
               </div>
             </section>
@@ -943,15 +964,13 @@ function App() {
                   <h4>You saved</h4>
                   <p>Saved vs what is left.</p>
                   <div style={{ height: 180 }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie data={savingsPie} dataKey="value" innerRadius={50} outerRadius={75} paddingAngle={3} strokeWidth={1} stroke="#e5e7eb">
-                          <Cell fill="#4F6B6A" />
-                          <Cell fill="#e5e7eb" />
-                        </Pie>
-                        <Tooltip />
-                      </PieChart>
-                    </ResponsiveContainer>
+                    {loadingData
+                      ? <div className="skeleton" style={{ height: '100%' }} />
+                      : (
+                        <Suspense fallback={<ChartFallback />}>
+                          <Chart kind="savings" data={savingsPie} />
+                        </Suspense>
+                      )}
                   </div>
                 </div>
 
@@ -959,17 +978,13 @@ function App() {
                   <h4>Budget by goal</h4>
                   <p>Limit set per goal.</p>
                   <div style={{ height: 160 }}>
-                    {goalChartData.length ? (
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart data={goalChartData}>
-                          <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" vertical={false} />
-                          <XAxis dataKey="name" tick={{ fontSize: 11 }} axisLine={false} tickLine={false} />
-                          <YAxis tick={{ fontSize: 11 }} width={44} axisLine={false} tickLine={false} />
-                          <Tooltip />
-                          <Bar dataKey="limit" fill="#4F6B6A" radius={[6, 6, 2, 2]} />
-                        </BarChart>
-                      </ResponsiveContainer>
-                    ) : <p>No data yet.</p>}
+                    {loadingData
+                      ? <div className="skeleton" style={{ height: '100%' }} />
+                      : goalChartData.length ? (
+                        <Suspense fallback={<ChartFallback />}>
+                          <Chart kind="goals" data={goalChartData} />
+                        </Suspense>
+                      ) : <p>No data yet.</p>}
                   </div>
                 </div>
 
@@ -1168,28 +1183,25 @@ function App() {
                 {report.catRows.length ? (
                   <>
                     <div style={{ height: 200 }}>
-                      <ResponsiveContainer width="100%" height="100%">
-                        <PieChart>
-                          <Pie data={report.catRows} dataKey="value" nameKey="name" innerRadius={55} outerRadius={80} paddingAngle={3} strokeWidth={1} stroke="#e5e7eb">
-                            {report.catRows.map((_, i) => <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />)}
-                          </Pie>
-                          <Tooltip formatter={(v) => inr(v)} />
-                        </PieChart>
-                      </ResponsiveContainer>
+                      <Suspense fallback={<ChartFallback />}>
+                        <Chart kind="categories" data={report.catRows} colors={PIE_COLORS} formatValue={inr} />
+                      </Suspense>
                     </div>
-                    <table className="table">
-                      <thead><tr><th>#</th><th>Category</th><th style={{ textAlign: 'right' }}>Spent</th><th style={{ textAlign: 'right' }}>Share</th></tr></thead>
-                      <tbody>
-                        {report.catRows.map((c, i) => (
-                          <tr key={c.name}>
-                            <td>{i + 1}</td>
-                            <td><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 3, background: PIE_COLORS[i % PIE_COLORS.length], marginRight: 8 }} />{c.name}{i === 0 ? ' ★ most' : ''}</td>
-                            <td style={{ textAlign: 'right' }}>{inr(c.value)}</td>
-                            <td style={{ textAlign: 'right' }}>{c.share.toFixed(1)}%</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                    <div className="table-scroll wide">
+                      <table className="table">
+                        <thead><tr><th>#</th><th>Category</th><th style={{ textAlign: 'right' }}>Spent</th><th style={{ textAlign: 'right' }}>Share</th></tr></thead>
+                        <tbody>
+                          {report.catRows.map((c, i) => (
+                            <tr key={c.name}>
+                              <td>{i + 1}</td>
+                              <td><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 3, background: PIE_COLORS[i % PIE_COLORS.length], marginRight: 8 }} />{c.name}{i === 0 ? ' ★ most' : ''}</td>
+                              <td style={{ textAlign: 'right' }}>{inr(c.value)}</td>
+                              <td style={{ textAlign: 'right' }}>{c.share.toFixed(1)}%</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                     <p style={{ fontSize: 12.5, color: '#7c7e8c', margin: '8px 2px 0' }}>Counted from Buy page purchases only.</p>
                   </>
                 ) : <div className="empty">No purchases yet — categories show up after your first buy.</div>}
@@ -1205,32 +1217,31 @@ function App() {
                 {report.perGoal.length ? (
                   <>
                     <div style={{ height: 180 }}>
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart data={report.byGoal.map((g) => ({ name: `#${g.id}`, Spent: g.spent, Saved: Math.max(0, g.saved) }))}>
-                          <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" vertical={false} />
-                          <XAxis dataKey="name" tick={{ fontSize: 11 }} axisLine={false} tickLine={false} />
-                          <YAxis tick={{ fontSize: 11 }} width={44} axisLine={false} tickLine={false} />
-                          <Tooltip formatter={(v) => inr(v)} />
-                          <Bar dataKey="Spent" fill="#eb5b47" radius={[6, 6, 2, 2]} />
-                          <Bar dataKey="Saved" fill="#00b386" radius={[6, 6, 2, 2]} />
-                        </BarChart>
-                      </ResponsiveContainer>
+                      <Suspense fallback={<ChartFallback />}>
+                        <Chart
+                          kind="report"
+                          data={report.byGoal.map((g) => ({ name: `#${g.id}`, Spent: g.spent, Saved: Math.max(0, g.saved) }))}
+                          formatValue={inr}
+                        />
+                      </Suspense>
                     </div>
-                    <table className="table">
-                      <thead><tr><th>Goal</th><th style={{ textAlign: 'right' }}>Limit</th><th style={{ textAlign: 'right' }}>Spent</th><th style={{ textAlign: 'right' }}>Saved</th><th style={{ textAlign: 'right' }}>Saved %</th><th style={{ textAlign: 'right' }}>Rewards</th></tr></thead>
-                      <tbody>
-                        {report.byGoal.map((g) => (
-                          <tr key={g.id}>
-                            <td>#{g.id} · {g.status}</td>
-                            <td style={{ textAlign: 'right' }}>{inr(g.limit)}</td>
-                            <td style={{ textAlign: 'right' }}>{inr(g.spent)}</td>
-                            <td style={{ textAlign: 'right' }}>{g.saved >= 0 ? inr(g.saved) : `${inr(-g.saved)} over`}</td>
-                            <td style={{ textAlign: 'right' }}>{g.pct.toFixed(0)}%</td>
-                            <td style={{ textAlign: 'right' }}>{g.rewards}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                    <div className="table-scroll wide">
+                      <table className="table">
+                        <thead><tr><th>Goal</th><th style={{ textAlign: 'right' }}>Limit</th><th style={{ textAlign: 'right' }}>Spent</th><th style={{ textAlign: 'right' }}>Saved</th><th style={{ textAlign: 'right' }}>Saved %</th><th style={{ textAlign: 'right' }}>Rewards</th></tr></thead>
+                        <tbody>
+                          {report.byGoal.map((g) => (
+                            <tr key={g.id}>
+                              <td>#{g.id} · {g.status}</td>
+                              <td style={{ textAlign: 'right' }}>{inr(g.limit)}</td>
+                              <td style={{ textAlign: 'right' }}>{inr(g.spent)}</td>
+                              <td style={{ textAlign: 'right' }}>{g.saved >= 0 ? inr(g.saved) : `${inr(-g.saved)} over`}</td>
+                              <td style={{ textAlign: 'right' }}>{g.pct.toFixed(0)}%</td>
+                              <td style={{ textAlign: 'right' }}>{g.rewards}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                     {report.topGoal && report.topGoal.spent > 0 && (
                       <p style={{ fontSize: 13, margin: '10px 2px 0' }}>Most spending: <strong>goal #{report.topGoal.id} ({inr(report.topGoal.spent)})</strong>
                       {report.bestGoal && <span> · Best saver: <strong>goal #{report.bestGoal.id} ({report.bestGoal.pct.toFixed(0)}% saved)</strong></span>}</p>
@@ -1280,7 +1291,9 @@ function App() {
                       {c.is_creator && <button className="mini-btn danger" onClick={() => deleteCircle(c)}>Delete</button>}
                     </div>
                   ))}
-                  {circles.length === 0 && <div className="empty">No circles yet. Make one or join with a link.</div>}
+                  {loadingData && circles.length === 0
+                    ? <SkeletonList rows={2} />
+                    : circles.length === 0 && <div className="empty">No circles yet. Make one or join with a link.</div>}
                 </div>
               </div>
             </section>
@@ -1306,20 +1319,22 @@ function App() {
                         </span>
                       </div>
                     ))}
-                    <table className="table">
-                      <thead><tr><th>#</th><th>Member</th><th style={{ textAlign: 'right' }}>Best savings</th></tr></thead>
-                      <tbody>
-                        {leaderboard.map((entry, i) => (
-                          <tr key={entry.username || i} className={entry.username === username ? 'me' : ''}>
-                            <td>{i + 1}</td>
-                            <td>{entry.username}{entry.username === username ? ' (you)' : ''}</td>
-                            <td style={{ textAlign: 'right' }}>
-                              {entry.best_percentage == null ? 'No finished goals' : `${Number(entry.best_percentage).toFixed(2)}%`}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                    <div className="table-scroll">
+                      <table className="table">
+                        <thead><tr><th>#</th><th>Member</th><th style={{ textAlign: 'right' }}>Best savings</th></tr></thead>
+                        <tbody>
+                          {leaderboard.map((entry, i) => (
+                            <tr key={entry.username || i} className={entry.username === username ? 'me' : ''}>
+                              <td>{i + 1}</td>
+                              <td>{entry.username}{entry.username === username ? ' (you)' : ''}</td>
+                              <td style={{ textAlign: 'right' }}>
+                                {entry.best_percentage == null ? 'No finished goals' : `${Number(entry.best_percentage).toFixed(2)}%`}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                     <p style={{ fontSize: 12.5, color: '#7c7e8c', margin: '8px 2px 0' }}>
                       Ranked by best saver score on finished goals — finish a goal to enter the ranking.
                     </p>

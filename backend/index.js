@@ -45,6 +45,17 @@ const app = express();
 // Vercel terminates TLS in front of the function; trust it so secure cookies
 // and protocol detection work.
 app.set('trust proxy', 1);
+// Don't advertise the framework in response headers.
+app.disable('x-powered-by');
+// Basic security headers for API responses (the frontend gets the same set plus
+// a Content-Security-Policy from vercel.json).
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
 
 // On Vercel the backend service receives the original /api/* path (see
 // vercel.json). Locally it runs at the root, so strip the prefix when present.

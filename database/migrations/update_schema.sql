@@ -94,3 +94,38 @@ WHERE a.id > b.id
 
 CREATE UNIQUE INDEX IF NOT EXISTS rewards_user_goal_checkpoint_uidx
     ON rewards (user_id, goal_id, checkpoint_percentage);
+
+-- 7. Data integrity constraints that were previously only enforced in route
+-- code. NOT VALID adds them without failing on any legacy bad rows, while still
+-- enforcing them for every new insert/update.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'savings_goals'::regclass
+      AND conname = 'savings_goals_amount_limit_positive'
+  ) THEN
+    ALTER TABLE savings_goals
+      ADD CONSTRAINT savings_goals_amount_limit_positive
+      CHECK (amount_limit > 0) NOT VALID;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'savings_goals'::regclass
+      AND conname = 'savings_goals_dates_valid'
+  ) THEN
+    ALTER TABLE savings_goals
+      ADD CONSTRAINT savings_goals_dates_valid
+      CHECK (end_date > start_date) NOT VALID;
+  END IF;
+
+  -- Case-insensitive unique email (the backend normalizes emails to lowercase).
+  -- Skip on legacy databases that already contain case-duplicate accounts so
+  -- db:init never fails or deletes user data; new databases always get it.
+  IF NOT EXISTS (
+    SELECT 1 FROM users GROUP BY LOWER(email) HAVING COUNT(*) > 1
+  ) THEN
+    EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_uidx ON users (LOWER(email))';
+  END IF;
+END $$;

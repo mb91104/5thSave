@@ -255,6 +255,33 @@ body:has(.theme-report) { background: radial-gradient(900px 300px at 50% -80px, 
 .table th { text-align: left; font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; color: #7c7e8c; padding: 8px 10px; font-weight: 700; }
 .table td { padding: 11px 10px; border-top: 1px solid #f0f2f5; }
 .table tr.me td { background: var(--accent-soft); }
+.table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.table-scroll.wide .table { min-width: 560px; }
+
+/* Loading skeletons — shown while the initial dashboard data is fetched */
+.skeleton-list { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; }
+.skeleton-row { display: flex; align-items: center; gap: 12px; padding: 12px 10px; }
+.sk-tile { width: 44px; height: 44px; border-radius: 12px; flex-shrink: 0; }
+.skeleton-lines { flex: 1; display: flex; flex-direction: column; gap: 8px; }
+.sk-line { height: 11px; width: 55%; border-radius: 6px; }
+.sk-line.short { width: 35%; height: 9px; }
+.skeleton {
+  background: linear-gradient(90deg, #eef0f4 25%, #f7f8fa 40%, #eef0f4 55%);
+  background-size: 300% 100%;
+  animation: skeleton-shimmer 1.4s ease-in-out infinite;
+  border-radius: 10px;
+}
+@keyframes skeleton-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: 0 0; }
+}
+
+/* Visible keyboard focus everywhere except inputs (they have their own ring) */
+button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.input:focus-visible, .select:focus-visible { outline: none; }
 
 /* Milestone stepper — Groww SIP style */
 .milestones { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
@@ -437,11 +464,48 @@ body:has(.theme-report) { background: radial-gradient(900px 300px at 50% -80px, 
   .auth-section { padding: 24px 28px 48px; }
 }
 @media (max-width: 560px) {
+  .app { padding: 0 14px 48px; }
+  .topbar { margin: 0 -14px 16px; padding: 10px 14px; gap: 8px 10px; }
+  .logo { min-width: 0; }
+  .logo-name { font-size: 16px; }
+  .logo-sub { display: none; }
+  .nav { order: 3; width: 100%; margin-left: 0; gap: 4px; justify-content: space-between; }
+  .nav-btn { flex: 1; padding: 9px 6px; font-size: 13px; text-align: center; white-space: nowrap; }
+  .topbar .btn.secondary { padding: 8px 10px; font-size: 12.5px; }
+  .logout-btn { padding: 8px 10px; font-size: 12.5px; }
+  .userbox { gap: 6px; margin-left: 0; }
+  .portfolio-card { padding: 18px 16px; }
+  .portfolio-balance .v { font-size: 28px; }
+  .card-body { padding: 12px; }
   .portfolio-split { grid-template-columns: 1fr 1fr; }
   .form-row { grid-template-columns: 1fr; }
   .milestones { grid-template-columns: repeat(2, 1fr); }
+  .holding { flex-wrap: wrap; align-items: flex-start; }
+  .holding-mid { flex: 1 1 calc(100% - 56px); }
+  .holding-right { width: 100%; padding-left: 56px; text-align: left; }
+  .holding-right .holding-amt, .holding-right .holding-pnl { display: inline-block; }
+  .holding-right .holding-pnl { margin-left: 8px; }
+  .holding-right > div[style] { justify-content: flex-start !important; }
+  .holding-right .skip-row { justify-content: flex-start; }
+  .circle-list .watch-row { flex-wrap: wrap; align-items: flex-start; }
+  .circle-list .watch-row > div:nth-of-type(2) { flex: 1 1 calc(100% - 92px) !important; }
+  .auth-wrap { padding: 16px; }
+  .auth-card { padding: 20px; }
+  .toasts { left: 12px; right: 12px; transform: none; align-items: stretch; }
   .landing-content h1 { font-size: 2.25rem; }
   .landing-content, .auth-section { padding-left: 20px; padding-right: 20px; }
+}
+@media (max-width: 400px) {
+  .user-avatar { display: none; }
+  .logo-name { font-size: 15px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .skeleton { animation: none; }
 }
 
 /* ===== Dark theme ===== */
@@ -546,3 +610,7 @@ body:has(.theme-dark) {
 .app.theme-dark .cart-line,
 .app.theme-dark .table td { border-color: var(--groww-border); }
 .app.theme-dark .input::placeholder { color: #8b93a1; }
+.app.theme-dark .skeleton {
+  background: linear-gradient(90deg, #1f242e 25%, #2a303b 40%, #1f242e 55%);
+  background-size: 300% 100%;
+}

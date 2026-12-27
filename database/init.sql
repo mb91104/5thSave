@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS savings_goals (
     start_date TIMESTAMP WITH TIME ZONE NOT NULL,
     end_date TIMESTAMP WITH TIME ZONE NOT NULL,
     status VARCHAR(20) DEFAULT 'active', -- active, completed, failed
+    CONSTRAINT savings_goals_amount_limit_positive CHECK (amount_limit > 0),
+    CONSTRAINT savings_goals_dates_valid CHECK (end_date > start_date),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
