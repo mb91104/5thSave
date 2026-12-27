@@ -170,6 +170,20 @@ const requireAuthConfig = (res) => {
   return false;
 };
 
+// Errors that mean the database itself is unreachable or not initialised,
+// rather than the user's input being wrong.
+const DB_SETUP_ERROR_CODES = new Set([
+  'ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'EHOSTUNREACH',
+  '3D000', // database does not exist
+  '42P01', // relation/table does not exist (schema not applied)
+  '28000', '28P01', // authentication failed
+  '57P03', // cannot connect now
+]);
+const isDbSetupError = (err) => DB_SETUP_ERROR_CODES.has(err?.code);
+const sendDbUnavailable = (res) => res.status(503).json({
+  error: 'Database is unavailable. Check that PostgreSQL is running, DATABASE_URL is correct, and run "npm run db:init".',
+});
+
 // --- Auth Routes ---
 
 // Normalize emails so "User@Example.com " and "user@example.com" are the same account.
@@ -184,6 +198,7 @@ app.get('/auth/me', authenticateToken, async (req, res) => {
     res.json(result.rows[0]);
   } catch (err) {
     console.error('Session lookup failed:', err);
+    if (isDbSetupError(err)) return sendDbUnavailable(res);
     res.status(500).json({ error: 'Could not load your account right now. Please try again.' });
   }
 });
@@ -224,6 +239,7 @@ app.post('/auth/register', authLimiter, async (req, res) => {
       return res.status(409).json({ error: 'Username or email is already taken' });
     }
     console.error('Register failed:', err);
+    if (isDbSetupError(err)) return sendDbUnavailable(res);
     res.status(400).json({ error: 'Could not create the account. Please try again.' });
   }
 });
@@ -250,6 +266,7 @@ app.post('/auth/login', authLimiter, async (req, res) => {
     res.json({ user: { id: user.id, username: user.username } });
   } catch (err) {
     console.error('Login failed:', err);
+    if (isDbSetupError(err)) return sendDbUnavailable(res);
     res.status(500).json({ error: 'Could not sign in right now. Please try again.' });
   }
 });
@@ -739,7 +756,24 @@ app.post('/shop/buy', authenticateToken, async (req, res) => {
       [goalId, amount, 'spend', `Bought ${product.name}`]
     );
     await client.query('COMMIT');
-    res.status(201).json({ message: `Bought ${product.name}!`, transaction: result.rows[0] });
+
+    // Match /shop/checkout: a purchase advances the goal clock by one day and
+    // may auto-complete the goal if the window has elapsed. Errors here must
+    // not turn an already-committed purchase into a failure.
+    let expiry = { expired: false };
+    try {
+      expiry = await advanceClock(req.user.id, goalId, 1);
+    } catch (clockErr) {
+      console.error('Post-buy clock advance failed:', clockErr);
+    }
+
+    res.status(201).json({
+      message: `Bought ${product.name}!`,
+      transaction: result.rows[0],
+      goal_expired: expiry.expired,
+      expiry_rewards: expiry.rewards || [],
+      expiry_saver: expiry.saver_score ?? null,
+    });
   } catch (err) {
     try { await client.query('ROLLBACK'); } catch { /* already closed */ }
     console.error('Direct buy failed:', err);
@@ -993,8 +1027,10 @@ app.get('/leaderboard/:circleId', authenticateToken, async (req, res) => {
     if (memberCheck.rows.length === 0) {
       return res.status(403).json({ error: 'You must be a member of this circle' });
     }
+    // Final scores only: an untouched or still-active goal has not had its
+    // savings finalized, so a fresh goal would otherwise rank at 100%.
     // Per-goal SAVER score first ((limit - spent)/limit*100, floored at 0),
-    // then best per member. Members without goals appear last with null.
+    // then best per member. Members without completed goals appear last with null.
     const query = `
       SELECT u.username, ROUND(MAX(gs.saver_pct), 2) AS best_percentage
       FROM users u
@@ -1004,10 +1040,11 @@ app.get('/leaderboard/:circleId', authenticateToken, async (req, res) => {
                LEAST(100, GREATEST(0, (sg.amount_limit + COALESCE(SUM(tl.amount), 0)) / NULLIF(sg.amount_limit, 0) * 100)) AS saver_pct
         FROM savings_goals sg
         LEFT JOIN transaction_ledger tl ON tl.goal_id = sg.id
+        WHERE sg.status = 'completed'
         GROUP BY sg.id, sg.user_id, sg.amount_limit
       ) gs ON gs.user_id = u.id
       GROUP BY u.id, u.username
-      ORDER BY MAX(gs.saver_pct) DESC NULLS LAST;
+      ORDER BY MAX(gs.saver_pct) DESC NULLS LAST, u.username ASC;
     `;
     const result = await db.query(query, [circleId]);
     res.json(result.rows);

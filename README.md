@@ -25,8 +25,16 @@ npm install        # npm workspaces: installs backend + frontend
 ```
 
 ### 2. Database
+With Docker (optional, gives you a local Postgres on port 5432):
+```bash
+docker compose up -d db
+```
+Or use your own PostgreSQL server:
 ```bash
 createdb 5thsave
+```
+Then configure and initialise:
+```bash
 cp backend/.env.example backend/.env   # then edit DATABASE_URL + JWT_SECRET
 npm run db:init                        # applies init.sql + the migration
 ```

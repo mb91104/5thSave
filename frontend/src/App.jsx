@@ -449,6 +449,13 @@ function App() {
   };
 
   const skipTime = async (goal, interval, days) => {
+    const end = new Date(goal.end_date);
+    const start = new Date(goal.start_date);
+    const daysLeft = Math.max(0, Math.ceil((end.getTime() - start.getTime()) / 86400000));
+    if (Number.isFinite(daysLeft) && days >= daysLeft) {
+      const label = daysLeft <= 0 ? 'now' : `in ${daysLeft} day${daysLeft === 1 ? '' : 's'}`;
+      if (!window.confirm(`This skip will close Goal #${goal.id} ${label} and finalize its rewards. Continue?`)) return;
+    }
     try {
       const res = await api.post(`/goals/${goal.id}/skip-time`, { interval });
       if (res.data.expired) {
@@ -864,12 +871,18 @@ function App() {
                     // 25/50/75 reward levels.
                     const savCls = saver >= 50 ? 'low' : saver >= 25 ? 'mid' : saver > 0 ? 'high' : 'over';
                     const left = limit - spent;
+                    const daysLeft = Math.max(0, Math.ceil((new Date(g.end_date).getTime() - new Date(g.start_date).getTime()) / 86400000));
+                    const timeLine = !Number.isFinite(daysLeft)
+                      ? `${fmtDate(g.start_date)} → ${fmtDate(g.end_date)}`
+                      : g.status === 'active'
+                        ? `${daysLeft} day${daysLeft === 1 ? '' : 's'} left · ends ${fmtDate(g.end_date)}`
+                        : `Finished · ${fmtDate(g.end_date)}`;
                     return (
                       <div key={g.id} className="holding">
                         <div className="holding-tile">G{g.id}</div>
                         <div className="holding-mid">
                           <div className="holding-name">Goal #{g.id} · {g.status}</div>
-                          <div className="holding-sub">{fmtDate(g.start_date)} → {fmtDate(g.end_date)}</div>
+                          <div className="holding-sub">{timeLine}</div>
                           <div className={`deplete ${savCls}`}>
                             <div className="deplete-fill" style={{ width: `${saver}%` }} />
                             {[25, 50, 75].map((t) => (
@@ -1281,28 +1294,35 @@ function App() {
                 {leaderboard.length > 0 ? (
                   <>
                     {leaderboard.slice(0, 3).map((e, i) => (
-                      <div key={i} className="watch-row">
+                      <div key={e.username || i} className="watch-row">
                         <span className="rank-num">{i + 1}</span>
                         <div className="watch-avatar">{String(e.username || 'U').slice(0, 1).toUpperCase()}</div>
                         <div style={{ flex: 1 }}>
                           <div style={{ fontWeight: 700, fontSize: 14 }}>{e.username}</div>
-                          <div style={{ fontSize: 12, color: '#7c7e8c' }}>Best savings</div>
+                          <div style={{ fontSize: 12, color: '#7c7e8c' }}>Best completed goal</div>
                         </div>
-                        <span className="gain-pill">▲ {Number(e.best_percentage || 0).toFixed(1)}%</span>
+                        <span className="gain-pill">
+                          {e.best_percentage == null ? '—' : `▲ ${Number(e.best_percentage).toFixed(1)}%`}
+                        </span>
                       </div>
                     ))}
                     <table className="table">
                       <thead><tr><th>#</th><th>Member</th><th style={{ textAlign: 'right' }}>Best savings</th></tr></thead>
                       <tbody>
                         {leaderboard.map((entry, i) => (
-                          <tr key={i} className={entry.username === username ? 'me' : ''}>
+                          <tr key={entry.username || i} className={entry.username === username ? 'me' : ''}>
                             <td>{i + 1}</td>
                             <td>{entry.username}{entry.username === username ? ' (you)' : ''}</td>
-                            <td style={{ textAlign: 'right' }}>{Number(entry.best_percentage || 0).toFixed(2)}%</td>
+                            <td style={{ textAlign: 'right' }}>
+                              {entry.best_percentage == null ? 'No finished goals' : `${Number(entry.best_percentage).toFixed(2)}%`}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
+                    <p style={{ fontSize: 12.5, color: '#7c7e8c', margin: '8px 2px 0' }}>
+                      Ranked by best saver score on finished goals — finish a goal to enter the ranking.
+                    </p>
                   </>
                 ) : <div className="empty">No rankings to display yet.</div>}
               </div>

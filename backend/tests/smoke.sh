@@ -17,9 +17,11 @@ TAG="smoke$RANDOM"
 PASS=0
 FAIL=0
 
+# Delete test users through the app's own pg dependency, so the suite does not
+# require the psql CLI to be installed.
 cleanup() {
   kill "$SERVER_PID" 2>/dev/null
-  psql "$DATABASE_URL" -tc "DELETE FROM users WHERE email LIKE '$TAG%';" > /dev/null 2>&1
+  [ -n "${DATABASE_URL:-${POSTGRES_URL:-}}" ] && node ../scripts/cleanup-test-users.js "$TAG" >/dev/null 2>&1
   rm -f "$JAR" "$JAR2" "$REG_HEADERS" "$LOGIN_HEADERS"
 }
 trap cleanup EXIT

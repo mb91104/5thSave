@@ -13,11 +13,10 @@ PASS=0
 FAIL=0
 SERVER_PID=""
 
+# Delete test users through the app's own pg dependency (no psql CLI needed).
 cleanup() {
   [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null
-  if [ -n "${DATABASE_URL:-}" ] && command -v psql >/dev/null 2>&1; then
-    psql "$DATABASE_URL" -tc "DELETE FROM users WHERE email LIKE '$TAG%';" >/dev/null 2>&1
-  fi
+  [ -n "${DATABASE_URL:-${POSTGRES_URL:-}}" ] && node scripts/cleanup-test-users.js "$TAG" >/dev/null 2>&1
 }
 trap cleanup EXIT
 
