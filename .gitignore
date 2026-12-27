@@ -7,3 +7,5 @@ backend.log
 dist/
 .vercel
 *.local
+.neon
+.env*

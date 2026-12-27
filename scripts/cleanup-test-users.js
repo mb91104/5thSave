@@ -4,6 +4,11 @@
 // Uses the same DATABASE_URL / POSTGRES_URL as the backend and the backend's
 // pg dependency, so the test scripts do not require the psql CLI.
 const path = require('path');
+const net = require('net');
+// Match backend/db.js: 250 ms per-address is too short for remote Neon hosts.
+if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === 'function') {
+  net.setDefaultAutoSelectFamilyAttemptTimeout(3000);
+}
 
 let Pool;
 try {
