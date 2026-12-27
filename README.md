@@ -84,8 +84,13 @@ its `/api` prefix-stripping middleware.
    | `PG_POOL_MAX` | no | Pool size per function instance (default 5) |
 5. **Deploy**, then check `https://<your-app>.vercel.app/api/health`. It should
    return `{"status":"ok","database":"up","config":{"jwtSecret":true,...}}`.
-   A broken deployment now explains itself: `missing` lists absent env vars and
-   `databaseError` carries the connection failure.
+   A broken deployment now explains itself: `missing` lists absent env vars, and
+   database connection errors are logged server-side for the platform logs.
+
+> If you are upgrading an existing database, re-run `npm run db:init` (with the
+> hosted `DATABASE_URL`) before deploying so the new unique reward index is
+> created; the endpoint logic works without it, but the index prevents duplicate
+> reward rows under concurrent completion requests.
 
 > Environment variable changes only apply to **new** deployments. After editing
 > `JWT_SECRET` or `DATABASE_URL` in the dashboard, redeploy the project (Deployments

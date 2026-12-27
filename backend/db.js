@@ -19,6 +19,11 @@ if (process.env.DATABASE_SSL === 'true') {
 }
 
 const pool = new Pool(config);
+// An idle client error (e.g. provider dropped the connection) is emitted on
+// the pool; without a listener Node treats it as an unhandled 'error' event.
+pool.on('error', (err) => {
+  console.error('PostgreSQL pool error:', err.message);
+});
 
 module.exports = {
   query: (text, params) => pool.query(text, params),

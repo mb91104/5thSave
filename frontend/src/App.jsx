@@ -81,6 +81,9 @@ function App() {
   const [orders, setOrders] = useState([]);
   const [receipt, setReceipt] = useState(null);
   const [toasts, setToasts] = useState([]);
+  const [loadError, setLoadError] = useState('');
+  const [checkingOut, setCheckingOut] = useState(false);
+  const [finishingId, setFinishingId] = useState(null);
 
   const toast = (msg) => {
     // Never hand a non-string to React: an error object here used to white-screen
@@ -132,17 +135,22 @@ function App() {
     return () => { cancelled = true; };
   }, []);
 
+  const noteLoadError = (err) => {
+    if (err?.response?.status === 401) return; // handled by the response interceptor
+    setLoadError(apiErrorMessage(err, 'Could not reach the server. Check your connection and try again.'));
+  };
+
   const fetchGoals = async () => {
     try {
       const res = await api.get(`/goals`);
       setGoals(res.data);
-    } catch (err) { console.error(err); }
+    } catch (err) { console.error(err); noteLoadError(err); }
   };
   const fetchRewards = async () => {
     try {
       const res = await api.get(`/rewards`);
       setRewards(res.data);
-    } catch (err) { console.error(err); }
+    } catch (err) { console.error(err); noteLoadError(err); }
   };
   const fetchProducts = async (category = 'Food') => {
     try {
@@ -151,7 +159,7 @@ function App() {
         : `/products`;
       const res = await api.get(url);
       setProducts(res.data);
-    } catch (err) { console.error(err); }
+    } catch (err) { console.error(err); noteLoadError(err); }
   };
   const fetchCategories = async () => {
     try {
@@ -159,7 +167,7 @@ function App() {
       const map = {};
       res.data.forEach((r) => { map[r.category] = r.count; });
       setCategoryCounts(map);
-    } catch (err) { console.error(err); }
+    } catch (err) { console.error(err); noteLoadError(err); }
   };
   const selectCategory = (id) => {
     setActiveCategory(id);
@@ -169,19 +177,19 @@ function App() {
     try {
       const res = await api.get(`/circles`);
       setCircles(res.data);
-    } catch (err) { console.error(err); }
+    } catch (err) { console.error(err); noteLoadError(err); }
   };
   const fetchCart = async () => {
     try {
       const res = await api.get(`/cart`);
       setCart(res.data);
-    } catch (err) { console.error(err); }
+    } catch (err) { console.error(err); noteLoadError(err); }
   };
   const fetchOrders = async () => {
     try {
       const res = await api.get(`/orders`);
       setOrders(res.data);
-    } catch (err) { console.error(err); }
+    } catch (err) { console.error(err); noteLoadError(err); }
   };
 
   useEffect(() => {
@@ -291,12 +299,17 @@ function App() {
     setSession('out');
     setAuthError('');
     setAuthMode('login');
+    setLoadError('');
     setGoals([]);
     setRewards([]);
     setCircles([]);
     setLeaderboard([]);
+    setActiveBoard(null);
+    setActiveGoalId('');
     setCart([]);
     setOrders([]);
+    setReceipt(null);
+    setSpotlight(null);
     setCurrentPage('dashboard');
   };
 
@@ -349,6 +362,9 @@ function App() {
   };
 
   const endGoal = async (goalId) => {
+    if (finishingId === goalId) return;
+    if (!window.confirm(`Finish Goal #${goalId}? Its rewards are fixed and no more spending will be allowed.`)) return;
+    setFinishingId(goalId);
     try {
       const res = await api.post(`/goals/${goalId}/end`, {});
       const earned = res.data.rewards || [];
@@ -361,6 +377,7 @@ function App() {
       fetchGoals();
       fetchRewards();
     } catch (err) { toast(apiErrorMessage(err, 'Failed to end goal')); }
+    finally { setFinishingId(null); }
   };
 
   const addToCart = async (productId) => {
@@ -383,11 +400,13 @@ function App() {
   const milestoneName = (pct) => (MILESTONES.find((m) => m.pct === pct)?.name || `${pct}% reward`);
 
   const checkout = async () => {
+    if (checkingOut) return;
     if (!activeGoalId) return toast('Pick a goal first, then buy.');
     const gid = Number(activeGoalId);
     const goalBefore = goals.find((g) => String(g.id) === String(gid));
     const limit = Number(goalBefore?.amount_limit) || 0;
     const spentBefore = Number(goalBefore?.total_spent) || 0;
+    setCheckingOut(true);
     try {
       const res = await api.post(`/shop/checkout`, { goalId: gid });
       const deducted = Number(res.data.totalAmount) || 0;
@@ -421,6 +440,7 @@ function App() {
         toast(`Bought! You saved ${saverAfter.toFixed(0)}%. +1 day passed.`);
       }
     } catch (err) { toast(apiErrorMessage(err, 'Checkout failed')); }
+    finally { setCheckingOut(false); }
   };
 
   const closeReceipt = () => {
@@ -497,6 +517,13 @@ function App() {
 
   const [shareMenu, setShareMenu] = useState(null); // { circle, link } or null
 
+  useEffect(() => {
+    if (!shareMenu) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') setShareMenu(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [shareMenu]);
+
   const getInviteLink = async (circle) => {
     const res = await api.post(`/circles/invite`, { circle_id: circle.id });
     return `${window.location.origin}/join/${res.data.invite_token}`;
@@ -570,7 +597,10 @@ function App() {
       setActiveBoard(circleId);
       const res = await api.get(`/leaderboard/${circleId}`);
       setLeaderboard(res.data);
-    } catch (err) { console.error(err); }
+    } catch (err) {
+      console.error(err);
+      toast(apiErrorMessage(err, 'Could not load the leaderboard.'));
+    }
   };
 
   const cartTotal = cart.reduce((s, it) => s + Number(it.price) * Number(it.quantity), 0);
@@ -651,7 +681,7 @@ function App() {
           </div>
           <div className="auth-section">
             {joinToken && (
-              <div className="auth-card invite-banner">
+              <div className="auth-card invite-banner" role="status">
                 {inviteStatus === 'loading' && <p className="muted">Checking invite link…</p>}
                 {inviteStatus === 'ready' && invitePreview && (
                   <>
@@ -659,26 +689,26 @@ function App() {
                     <p className="muted" style={{ marginBottom: 0 }}>“{invitePreview.circle_name}” · {invitePreview.member_count} member{invitePreview.member_count === 1 ? '' : 's'} — sign in below to accept.</p>
                   </>
                 )}
-                {inviteStatus === 'invalid' && <div className="auth-error">This invite link is invalid or expired.</div>}
+                {inviteStatus === 'invalid' && <div className="auth-error" role="alert">This invite link is invalid or expired.</div>}
               </div>
             )}
             <div className="auth-card">
               <h2>{authMode === 'login' ? 'Sign In' : 'Create Account'}</h2>
-              {authError && <div className="auth-error">{String(authError)}</div>}
+              {authError && <div className="auth-error" role="alert">{String(authError)}</div>}
               <form onSubmit={handleAuth} className="auth-form">
                 {authMode === 'register' && (
                   <div className="field">
-                    <label>Username</label>
-                    <input className="input" placeholder="Your name" value={authForm.username} onChange={(e) => setAuthForm({ ...authForm, username: e.target.value })} />
+                    <label htmlFor="auth-username">Username</label>
+                    <input id="auth-username" className="input" placeholder="Your name" autoComplete="username" value={authForm.username} onChange={(e) => setAuthForm({ ...authForm, username: e.target.value })} />
                   </div>
                 )}
                 <div className="field">
-                  <label>Email</label>
-                  <input className="input" placeholder="you@example.com" value={authForm.email} onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })} />
+                  <label htmlFor="auth-email">Email</label>
+                  <input id="auth-email" className="input" type="email" placeholder="you@example.com" autoComplete="email" value={authForm.email} onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })} />
                 </div>
                 <div className="field">
-                  <label>Password</label>
-                  <input className="input" type="password" placeholder="••••••••" value={authForm.password} onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })} />
+                  <label htmlFor="auth-password">Password</label>
+                  <input id="auth-password" className="input" type="password" placeholder="••••••••" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} value={authForm.password} onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })} />
                 </div>
                 <button type="submit" className="btn block" disabled={authBusy}>
                   {authBusy ? 'Please wait…' : authMode === 'login' ? 'Sign In' : 'Create Account'}
@@ -710,13 +740,20 @@ function App() {
           <button className={`nav-btn ${currentPage === 'report' ? 'active' : ''}`} onClick={() => setCurrentPage('report')}>Report</button>
           <button className={`nav-btn ${currentPage === 'social' ? 'active' : ''}`} onClick={() => setCurrentPage('social')}>Circles</button>
         </nav>
-        <div className="search-pill">⌕ &nbsp;Search goals, products, circles…</div>
+        <div className="topbar-spacer" />
         <button className="btn secondary" onClick={toggleDark}>{darkMode ? 'Light' : 'Dark'} Mode</button>
         <div className="userbox">
           <div className="user-avatar">{initial}</div>
           <button className="logout-btn" onClick={handleLogout}>Log out</button>
         </div>
       </header>
+
+      {loadError && (
+        <div className="auth-error load-error" role="alert">
+          <span>{loadError}</span>
+          <button type="button" className="mini-btn" onClick={() => window.location.reload()}>Retry</button>
+        </div>
+      )}
 
       {joinToken && (
         <div className="join-wrap">
@@ -786,13 +823,15 @@ function App() {
             <section className="card">
               <div className="card-head">
                 <h3>My goals · {goals.length}</h3>
-                <button onClick={resetGoals} className="link-btn" style={{ color: '#b42318' }}>Delete all</button>
+                {goals.length > 0 && (
+                  <button onClick={resetGoals} className="link-btn" style={{ color: '#b42318' }}>Delete all</button>
+                )}
               </div>
               <div className="card-body">
                 <form onSubmit={createGoal} className="form-row">
                   <div className="field">
-                    <label>Limit (₹)</label>
-                    <input className="input" type="number" min="1" placeholder="e.g. 25,000" value={goalForm.amount_limit} onChange={(e) => setGoalForm({ ...goalForm, amount_limit: e.target.value })} required />
+                    <label htmlFor="goal-limit">Limit (₹)</label>
+                    <input id="goal-limit" className="input" type="number" min="1" placeholder="e.g. 25,000" value={goalForm.amount_limit} onChange={(e) => setGoalForm({ ...goalForm, amount_limit: e.target.value })} required />
                   </div>
                   <div className="field">
                     <label>Time</label>
@@ -805,8 +844,8 @@ function App() {
                     </div>
                   </div>
                   <div className="field">
-                    <label>Start</label>
-                    <input className="input" type="date" value={goalForm.start_date} onChange={(e) => setGoalForm({ ...goalForm, start_date: e.target.value })} required />
+                    <label htmlFor="goal-start">Start</label>
+                    <input id="goal-start" className="input" type="date" value={goalForm.start_date} onChange={(e) => setGoalForm({ ...goalForm, start_date: e.target.value })} required />
                   </div>
                   <div className="field">
                     <label>&nbsp;</label>
@@ -848,7 +887,7 @@ function App() {
                           <div className={`holding-pnl ${saver >= 50 ? 'up' : 'flat'}`}>{saver.toFixed(0)}% saved</div>
                           <div style={{ display: 'flex', gap: 6, marginTop: 8, justifyContent: 'flex-end' }}>
                             <button className="mini-btn primary" onClick={() => { setActiveGoalId(String(g.id)); setCurrentPage('shop'); }}>Buy</button>
-                            {g.status === 'active' && <button className="mini-btn" onClick={() => endGoal(g.id)}>Finish</button>}
+                            {g.status === 'active' && <button className="mini-btn" disabled={finishingId === g.id} onClick={() => endGoal(g.id)}>{finishingId === g.id ? 'Finishing…' : 'Finish'}</button>}
                             {g.status !== 'active' && <button className="mini-btn" onClick={() => resetGoalRewards(g.id)}>Clear rewards</button>}
                             <button className="mini-btn danger" onClick={() => deleteGoal(g.id)}>Delete</button>
                           </div>
@@ -872,7 +911,7 @@ function App() {
             <section className="card">
               <div className="card-head">
                 <h3>My rewards</h3>
-                <a>View all</a>
+                <button type="button" onClick={() => setCurrentPage('report')} className="link-btn" style={{ fontSize: 13 }}>Report →</button>
               </div>
               <div className="card-body">
                 <div className="milestones">
@@ -963,8 +1002,8 @@ function App() {
                   })}
                 </div>
                 <div className="field">
-                  <label>Use goal</label>
-                  <select className="select" value={activeGoalId} onChange={(e) => setActiveGoalId(e.target.value)}>
+                  <label htmlFor="use-goal">Use goal</label>
+                  <select id="use-goal" className="select" value={activeGoalId} onChange={(e) => setActiveGoalId(e.target.value)}>
                     <option value="">Select goal</option>
                     {goals.filter((g) => g.status === 'active').map((g) => (
                       <option key={g.id} value={g.id}>Goal #{g.id} · {inr(g.amount_limit)}</option>
@@ -979,8 +1018,8 @@ function App() {
                         <div className="instrument-name">{p.name}</div>
                       </div>
                       <div className="instrument-price">{inr(p.price)}</div>
-                      <div className="instrument-sub">Ready to buy</div>
-                      <button className="btn secondary block" onClick={() => addToCart(p.id)}>Buy now</button>
+                      <div className="instrument-sub">Ready to add</div>
+                      <button className="btn secondary block" onClick={() => addToCart(p.id)}>Add to cart</button>
                     </div>
                   ))}
                   {products.length === 0 && <div className="empty">No items here yet.</div>}
@@ -1005,7 +1044,10 @@ function App() {
                       </div>
                     ))}
                     <div className="cart-total"><span>Total</span><span>{inr(cartTotal)}</span></div>
-                    <button className="btn block" onClick={checkout}>Buy</button>
+                    <button className="btn block" disabled={checkingOut || !activeGoalId} onClick={checkout}>
+                      {checkingOut ? 'Buying…' : 'Buy'}
+                    </button>
+                    {!activeGoalId && <p className="window-hint">Pick a goal above to check out.</p>}
                   </>
                 ) : <div className="empty">Your cart is empty.</div>}
 
@@ -1169,7 +1211,7 @@ function App() {
                             <td>#{g.id} · {g.status}</td>
                             <td style={{ textAlign: 'right' }}>{inr(g.limit)}</td>
                             <td style={{ textAlign: 'right' }}>{inr(g.spent)}</td>
-                            <td style={{ textAlign: 'right' }}>{inr(g.saved)}</td>
+                            <td style={{ textAlign: 'right' }}>{g.saved >= 0 ? inr(g.saved) : `${inr(-g.saved)} over`}</td>
                             <td style={{ textAlign: 'right' }}>{g.pct.toFixed(0)}%</td>
                             <td style={{ textAlign: 'right' }}>{g.rewards}</td>
                           </tr>
@@ -1203,7 +1245,7 @@ function App() {
               </div>
               <div className="card-body">
                 <form onSubmit={createCircle} style={{ display: 'flex', gap: 8 }}>
-                  <input className="input" placeholder="New circle name" value={circleForm.circle_name} onChange={(e) => setCircleForm({ circle_name: e.target.value })} />
+                  <input className="input" aria-label="New circle name" placeholder="New circle name" value={circleForm.circle_name} onChange={(e) => setCircleForm({ circle_name: e.target.value })} />
                   <button type="submit" className="btn">Create</button>
                 </form>
                 <p style={{ fontSize: 12.5, color: '#7c7e8c', margin: '8px 2px 0' }}>Invite friends with a shareable link — no codes to type.</p>
@@ -1271,7 +1313,7 @@ function App() {
 
       {shareMenu && (
         <div className="share-backdrop" onClick={() => setShareMenu(null)}>
-          <div className="share-sheet" onClick={(e) => e.stopPropagation()}>
+          <div className="share-sheet" role="dialog" aria-modal="true" aria-label="Share invite link" onClick={(e) => e.stopPropagation()}>
             <h4>Share invite link</h4>
             <p className="share-sub">“{shareMenu.circle.circle_name || `Circle #${shareMenu.circle.id}`}” · expires in 7 days</p>
             <button className="share-row" onClick={shareViaWhatsApp}>
@@ -1299,7 +1341,7 @@ function App() {
         </div>
       )}
 
-      <div className="toasts">
+      <div className="toasts" role="status" aria-live="polite">
         {toasts.map((t) => <div key={t.id} className="toast">{String(t.msg)}</div>)}
       </div>
     </div>

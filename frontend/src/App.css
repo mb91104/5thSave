@@ -219,6 +219,9 @@ body:has(.theme-report) { background: radial-gradient(900px 300px at 50% -80px, 
 /* Buttons — Groww */
 .btn { border: none; border-radius: 8px; padding: 11px 18px; font-size: 14px; font-weight: 700; cursor: pointer; background: var(--accent); color: #fff; }
 .btn:hover { filter: brightness(.94); }
+.btn:disabled, .mini-btn:disabled { opacity: .55; cursor: not-allowed; filter: none; }
+.topbar-spacer { flex: 1; }
+.load-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 12px; }
 .btn.secondary { background: #fff; border: 1px solid var(--groww-border); color: var(--accent-ink); }
 .btn.secondary:hover { background: var(--accent-soft); border-color: var(--accent-line); }
 .btn.block { width: 100%; }
@@ -542,4 +545,4 @@ body:has(.theme-dark) {
 .app.theme-dark .watch-row + .watch-row,
 .app.theme-dark .cart-line,
 .app.theme-dark .table td { border-color: var(--groww-border); }
-.app.theme-dark .input::placeholder { color: #6b7280; }
+.app.theme-dark .input::placeholder { color: #8b93a1; }

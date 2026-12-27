@@ -63,21 +63,30 @@ const corsOrigins = (process.env.CORS_ORIGIN || '')
   .split(',')
   .map((origin) => origin.trim())
   .filter(Boolean);
-app.use(cors(corsOrigins.length ? { origin: corsOrigins, credentials: true } : {}));
+if (corsOrigins.length) {
+  app.use(cors({ origin: corsOrigins, credentials: true }));
+}
 app.use(express.json());
 app.use(cookieParser());
+// Express 5 leaves req.body undefined when no parser matched (no body or a
+// non-JSON Content-Type). Default it so route validation returns 400 rather
+// than throwing a TypeError and turning into a 500.
+app.use((req, _res, next) => {
+  if (req.body === undefined || req.body === null) req.body = {};
+  next();
+});
 
 // Deployment health check (uptime monitors / smoke tests). Returns 503 with the
 // missing configuration keys so a broken deploy explains itself.
 app.get('/health', async (_req, res) => {
   const missing = missingConfig();
   let database = 'down';
-  let databaseError;
   try {
     await db.query('SELECT 1');
     database = 'up';
   } catch (err) {
-    databaseError = err.message;
+    // Log the real error server-side; don't expose connection details publicly.
+    console.error('Health check DB error:', err.message);
   }
   const ok = missing.length === 0 && database === 'up';
   res.status(ok ? 200 : 503).json({
@@ -88,7 +97,6 @@ app.get('/health', async (_req, res) => {
       databaseUrl: Boolean(process.env.DATABASE_URL || process.env.POSTGRES_URL),
     },
     ...(missing.length ? { missing } : {}),
-    ...(databaseError ? { databaseError } : {}),
     uptime: Math.round(process.uptime()),
   });
 });
@@ -118,7 +126,7 @@ const clearSessionCookie = (res) => {
 const signSessionToken = (user) => jwt.sign(
   { id: user.id, username: user.username },
   process.env.JWT_SECRET,
-  { expiresIn: '24h' }
+  { expiresIn: '24h', algorithm: 'HS256' }
 );
 
 const readSessionToken = (req) => {
@@ -136,7 +144,7 @@ const authenticateToken = (req, res, next) => {
     return res.status(503).json({ error: 'Server is missing JWT_SECRET. Sign-in is unavailable until it is configured.' });
   }
 
-  jwt.verify(token, process.env.JWT_SECRET, (err, user) => {
+  jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] }, (err, user) => {
     if (err) return res.status(401).json({ error: 'Session expired. Please sign out and sign in again.' });
     req.user = user;
     next();
@@ -165,7 +173,8 @@ const requireAuthConfig = (res) => {
 // --- Auth Routes ---
 
 // Normalize emails so "User@Example.com " and "user@example.com" are the same account.
-const normalizeEmail = (email) => String(email || '').trim().toLowerCase();
+const str = (value) => (typeof value === 'string' ? value : '');
+const normalizeEmail = (email) => str(email).trim().toLowerCase();
 const isValidEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
 app.get('/auth/me', authenticateToken, async (req, res) => {
@@ -174,23 +183,30 @@ app.get('/auth/me', authenticateToken, async (req, res) => {
     if (result.rows.length === 0) return res.status(401).json({ error: 'Session expired. Please sign out and sign in again.' });
     res.json(result.rows[0]);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Session lookup failed:', err);
+    res.status(500).json({ error: 'Could not load your account right now. Please try again.' });
   }
 });
 
 app.post('/auth/register', authLimiter, async (req, res) => {
   if (!requireAuthConfig(res)) return;
-  const username = req.body.username?.trim();
+  const username = str(req.body.username).trim();
   const email = normalizeEmail(req.body.email);
-  const { password } = req.body;
-  if (!username || !email || !password) {
+  const password = req.body.password;
+  if (!username || !email || typeof password !== 'string' || !password) {
     return res.status(400).json({ error: 'Username, email and password are required' });
+  }
+  if (username.length > 50) {
+    return res.status(400).json({ error: 'Username must be 50 characters or fewer' });
   }
   if (!isValidEmail(email)) {
     return res.status(400).json({ error: 'Enter a valid email address' });
   }
   if (password.length < 6) {
     return res.status(400).json({ error: 'Password must be at least 6 characters' });
+  }
+  if (Buffer.byteLength(password, 'utf8') > 72) {
+    return res.status(400).json({ error: 'Password is too long (max 72 bytes)' });
   }
   try {
     const hashedPassword = await bcrypt.hash(password, 10);
@@ -215,8 +231,8 @@ app.post('/auth/register', authLimiter, async (req, res) => {
 app.post('/auth/login', authLimiter, async (req, res) => {
   if (!requireAuthConfig(res)) return;
   const email = normalizeEmail(req.body.email);
-  const { password } = req.body;
-  if (!email || !password) {
+  const password = req.body.password;
+  if (!email || typeof password !== 'string' || !password) {
     return res.status(400).json({ error: 'Email and password are required' });
   }
   try {
@@ -259,13 +275,15 @@ app.post('/cart', authenticateToken, async (req, res) => {
 
     const result = await db.query(
       `INSERT INTO cart_items (user_id, product_id, quantity) VALUES ($1, $2, $3)
-       ON CONFLICT (user_id, product_id) DO UPDATE SET quantity = cart_items.quantity + EXCLUDED.quantity
+       ON CONFLICT (user_id, product_id) DO UPDATE
+       SET quantity = LEAST(99, cart_items.quantity + EXCLUDED.quantity)
        RETURNING *`,
       [req.user.id, productId, quantity]
     );
     res.status(201).json(result.rows[0]);
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    console.error('Add to cart failed:', err);
+    res.status(400).json({ error: 'Could not add the item to your cart. Please try again.' });
   }
 });
 
@@ -279,7 +297,8 @@ app.get('/cart', authenticateToken, async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Load cart failed:', err);
+    res.status(500).json({ error: 'Could not load your cart. Please try again.' });
   }
 });
 
@@ -292,7 +311,8 @@ app.delete('/cart/:id', authenticateToken, async (req, res) => {
     if (result.rows.length === 0) return res.status(404).json({ error: 'Cart item not found' });
     res.json({ message: 'Item removed from cart' });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Remove cart item failed:', err);
+    res.status(500).json({ error: 'Could not remove the item. Please try again.' });
   }
 });
 
@@ -306,9 +326,10 @@ app.post('/shop/checkout', authenticateToken, async (req, res) => {
   try {
     await client.query('BEGIN');
 
-    // Goal must exist and belong to the buyer
+    // Goal must exist and belong to the buyer. FOR UPDATE locks the goal row so
+    // concurrent checkouts/end/skip requests for it serialize.
     const goalRes = await client.query(
-      'SELECT id, status FROM savings_goals WHERE id = $1 AND user_id = $2',
+      'SELECT id, status FROM savings_goals WHERE id = $1 AND user_id = $2 FOR UPDATE',
       [goalId, req.user.id]
     );
     if (goalRes.rows.length === 0) {
@@ -320,9 +341,9 @@ app.post('/shop/checkout', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: 'Goal is already completed — create a new goal to keep shopping.' });
     }
 
-    // 1. Get cart items
+    // 1. Get cart items (lock them so a double-submit cannot buy twice)
     const cartRes = await client.query(
-      'SELECT ci.id, ci.product_id, ci.quantity, p.price, p.name FROM cart_items ci JOIN products p ON ci.product_id = p.id WHERE ci.user_id = $1 ORDER BY ci.id',
+      'SELECT ci.id, ci.product_id, ci.quantity, p.price, p.name FROM cart_items ci JOIN products p ON ci.product_id = p.id WHERE ci.user_id = $1 ORDER BY ci.id FOR UPDATE OF ci',
       [req.user.id]
     );
     const items = cartRes.rows;
@@ -383,8 +404,8 @@ app.post('/shop/checkout', authenticateToken, async (req, res) => {
     });
   } catch (err) {
     try { await client.query('ROLLBACK'); } catch { /* already closed */ }
-    console.error(err);
-    res.status(500).json({ error: err.message });
+    console.error('Checkout failed:', err);
+    res.status(500).json({ error: 'Checkout failed. Nothing was charged — please try again.' });
   } finally {
     client.release();
   }
@@ -406,7 +427,8 @@ app.get('/orders', authenticateToken, async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Load orders failed:', err);
+    res.status(500).json({ error: 'Could not load your orders. Please try again.' });
   }
 });
 
@@ -415,16 +437,29 @@ app.post('/goals/:id/end', authenticateToken, async (req, res) => {
   if (!Number.isInteger(goalId) || goalId <= 0) {
     return res.status(400).json({ error: 'Valid goal id is required' });
   }
+  const client = await db.getClient();
   try {
-    const goalCheck = await db.query('SELECT id, status FROM savings_goals WHERE id = $1 AND user_id = $2', [goalId, req.user.id]);
-    if (goalCheck.rows.length === 0) return res.status(403).json({ error: 'Goal not found or not yours' });
+    await client.query('BEGIN');
+    const goalCheck = await client.query(
+      'SELECT id, status FROM savings_goals WHERE id = $1 AND user_id = $2 FOR UPDATE',
+      [goalId, req.user.id]
+    );
+    if (goalCheck.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: 'Goal not found or not yours' });
+    }
     if (goalCheck.rows[0].status !== 'active') {
+      await client.query('ROLLBACK');
       return res.status(400).json({ error: 'Goal is already finished — its rewards were already decided.' });
     }
 
-    const result = await db.query("UPDATE savings_goals SET status = 'completed' WHERE id = $1 RETURNING *", [goalId]);
+    const result = await client.query(
+      "UPDATE savings_goals SET status = 'completed' WHERE id = $1 RETURNING *",
+      [goalId]
+    );
     const goal = result.rows[0];
-    const { granted, saverScore, totalSpent } = await checkAndAwardRewards(req.user.id, goalId);
+    const { granted, saverScore, totalSpent } = await checkAndAwardRewards(req.user.id, goalId, client);
+    await client.query('COMMIT');
     res.json({
       message: 'Goal ended successfully!',
       goal,
@@ -433,7 +468,11 @@ app.post('/goals/:id/end', authenticateToken, async (req, res) => {
       rewards: granted,
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    try { await client.query('ROLLBACK'); } catch { /* already closed */ }
+    console.error('End goal failed:', err);
+    res.status(500).json({ error: 'Could not finish the goal. Please try again.' });
+  } finally {
+    client.release();
   }
 });
 
@@ -444,7 +483,7 @@ app.post('/goals/:id/end', authenticateToken, async (req, res) => {
 // saver_score = (limit - spent) / limit * 100, clamped at 0.
 // Finishing with savings above a checkpoint earns its voucher.
 // Returns the newly granted reward rows.
-async function checkAndAwardRewards(userId, goalId) {
+async function checkAndAwardRewards(userId, goalId, client = db) {
   const rewardMap = {
     25: 'Flipkart Voucher',
     50: 'Amazon Giftcard',
@@ -454,38 +493,34 @@ async function checkAndAwardRewards(userId, goalId) {
   const checkpoints = [25, 50, 75, 100];
   const granted = [];
   let saverScore = 0, totalSpent = 0, limit = 0;
-  try {
-    const goalRes = await db.query('SELECT amount_limit FROM savings_goals WHERE id = $1', [goalId]);
-    if (goalRes.rows.length === 0) return { granted, saverScore, totalSpent, limit };
-    limit = parseFloat(goalRes.rows[0].amount_limit);
-    if (!limit || limit <= 0) return { granted, saverScore, totalSpent, limit };
 
-    const spendingRes = await db.query(
-      // Net outflow: spends are negative, refunds/positive adjustments offset them.
-      // (Summing only negative rows would silently ignore refunds.)
-      'SELECT COALESCE(-SUM(amount), 0) AS spent FROM transaction_ledger WHERE goal_id = $1',
-      [goalId]
-    );
-    totalSpent = Math.max(0, parseFloat(spendingRes.rows[0].spent || 0));
-    saverScore = Math.max(0, ((limit - totalSpent) / limit) * 100);
+  const goalRes = await client.query('SELECT amount_limit FROM savings_goals WHERE id = $1', [goalId]);
+  if (goalRes.rows.length === 0) return { granted, saverScore, totalSpent, limit };
+  limit = parseFloat(goalRes.rows[0].amount_limit);
+  if (!limit || limit <= 0) return { granted, saverScore, totalSpent, limit };
 
-    for (const cp of checkpoints) {
-      if (saverScore >= cp) {
-        const rewardCheck = await db.query(
-          'SELECT id FROM rewards WHERE user_id = $1 AND goal_id = $2 AND checkpoint_percentage = $3',
-          [userId, goalId, cp]
-        );
-        if (rewardCheck.rows.length === 0) {
-          const ins = await db.query(
-            'INSERT INTO rewards (user_id, goal_id, checkpoint_percentage, reward_item) VALUES ($1, $2, $3, $4) RETURNING *',
-            [userId, goalId, cp, rewardMap[cp]]
-          );
-          granted.push(ins.rows[0]);
-        }
-      }
+  const spendingRes = await client.query(
+    // Net outflow: spends are negative, refunds/positive adjustments offset them.
+    // (Summing only negative rows would silently ignore refunds.)
+    'SELECT COALESCE(-SUM(amount), 0) AS spent FROM transaction_ledger WHERE goal_id = $1',
+    [goalId]
+  );
+  totalSpent = Math.max(0, parseFloat(spendingRes.rows[0].spent || 0));
+  saverScore = Math.max(0, ((limit - totalSpent) / limit) * 100);
+
+  for (const cp of checkpoints) {
+    if (saverScore >= cp) {
+      // The unique index on (user_id, goal_id, checkpoint_percentage) makes
+      // this idempotent even if two completion requests race.
+      const ins = await client.query(
+        `INSERT INTO rewards (user_id, goal_id, checkpoint_percentage, reward_item)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT DO NOTHING
+         RETURNING *`,
+        [userId, goalId, cp, rewardMap[cp]]
+      );
+      if (ins.rows.length) granted.push(ins.rows[0]);
     }
-  } catch (err) {
-    console.error('Reward Error:', err);
   }
   return { granted, saverScore: Math.round(saverScore * 100) / 100, totalSpent, limit };
 }
@@ -494,20 +529,44 @@ async function checkAndAwardRewards(userId, goalId) {
 // (start_date reached end_date), auto-complete the goal and grant
 // savings rewards. Returns expiry info for the response.
 async function advanceClock(userId, goalId, days) {
-  await db.query(
-    'UPDATE savings_goals SET start_date = start_date + $1 * INTERVAL \'1 day\' WHERE id = $2 AND user_id = $3',
-    [days, goalId, userId]
-  );
-  const cur = await db.query(
-    'SELECT start_date, end_date, status FROM savings_goals WHERE id = $1 AND user_id = $2',
-    [goalId, userId]
-  );
-  if (!cur.rows.length) return { expired: false };
-  const { start_date, end_date, status } = cur.rows[0];
-  if (status !== 'active' || new Date(start_date) < new Date(end_date)) return { expired: false };
-  await db.query("UPDATE savings_goals SET status = 'completed' WHERE id = $1", [goalId]);
-  const { granted, saverScore, totalSpent } = await checkAndAwardRewards(userId, goalId);
-  return { expired: true, rewards: granted, saver_score: saverScore, total_spent: totalSpent };
+  const client = await db.getClient();
+  try {
+    await client.query('BEGIN');
+    const cur = await client.query(
+      'SELECT start_date, end_date, status FROM savings_goals WHERE id = $1 AND user_id = $2 FOR UPDATE',
+      [goalId, userId]
+    );
+    if (!cur.rows.length) {
+      await client.query('ROLLBACK');
+      return { expired: false, frozen: true };
+    }
+    const { status } = cur.rows[0];
+    if (status !== 'active') {
+      await client.query('ROLLBACK');
+      return { expired: false, frozen: true };
+    }
+    const updated = await client.query(
+      `UPDATE savings_goals
+       SET start_date = start_date + $1 * INTERVAL '1 day'
+       WHERE id = $2 AND user_id = $3
+       RETURNING start_date, end_date`,
+      [days, goalId, userId]
+    );
+    const { start_date, end_date } = updated.rows[0];
+    if (new Date(start_date) < new Date(end_date)) {
+      await client.query('COMMIT');
+      return { expired: false };
+    }
+    await client.query("UPDATE savings_goals SET status = 'completed' WHERE id = $1", [goalId]);
+    const { granted, saverScore, totalSpent } = await checkAndAwardRewards(userId, goalId, client);
+    await client.query('COMMIT');
+    return { expired: true, rewards: granted, saver_score: saverScore, total_spent: totalSpent };
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch { /* already closed */ }
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 app.post('/goals', authenticateToken, async (req, res) => {
@@ -531,7 +590,8 @@ app.post('/goals', authenticateToken, async (req, res) => {
     );
     res.status(201).json({ ...result.rows[0], total_spent: 0, tx_count: 0 });
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    console.error('Create goal failed:', err);
+    res.status(400).json({ error: 'Could not create the goal. Check the limit and dates and try again.' });
   }
 });
 
@@ -550,7 +610,8 @@ app.get('/goals', authenticateToken, async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Load goals failed:', err);
+    res.status(500).json({ error: 'Could not load your goals. Please try again.' });
   }
 });
 
@@ -559,7 +620,8 @@ app.delete('/goals', authenticateToken, async (req, res) => {
     await db.query('DELETE FROM savings_goals WHERE user_id = $1', [req.user.id]);
     res.json({ message: 'All goals cleared successfully!' });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Clear goals failed:', err);
+    res.status(500).json({ error: 'Could not clear your goals. Please try again.' });
   }
 });
 
@@ -577,7 +639,8 @@ app.delete('/goals/:id', authenticateToken, async (req, res) => {
     if (result.rows.length === 0) return res.status(403).json({ error: 'Goal not found or not yours' });
     res.json({ message: `Goal #${goalId} deleted.` });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Delete goal failed:', err);
+    res.status(500).json({ error: 'Could not delete the goal. Please try again.' });
   }
 });
 
@@ -599,13 +662,15 @@ app.delete('/goals/:id/rewards', authenticateToken, async (req, res) => {
       cleared: result.rowCount,
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Clear rewards failed:', err);
+    res.status(500).json({ error: 'Could not clear the rewards. Please try again.' });
   }
 });
 
 app.get('/products', async (req, res) => {
   try {
-    const category = req.query.category?.trim();
+    const rawCategory = req.query.category;
+    const category = typeof rawCategory === 'string' ? rawCategory.trim() : '';
     if (category) {
       const result = await db.query(
         'SELECT * FROM products WHERE category = $1 ORDER BY id',
@@ -616,7 +681,8 @@ app.get('/products', async (req, res) => {
     const result = await db.query('SELECT * FROM products ORDER BY id');
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Load products failed:', err);
+    res.status(500).json({ error: 'Could not load products. Please try again.' });
   }
 });
 
@@ -627,7 +693,8 @@ app.get('/products/categories', async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Load categories failed:', err);
+    res.status(500).json({ error: 'Could not load categories. Please try again.' });
   }
 });
 
@@ -640,29 +707,45 @@ app.post('/shop/buy', authenticateToken, async (req, res) => {
   if (!Number.isInteger(goalId) || goalId <= 0) {
     return res.status(400).json({ error: 'Valid goalId is required' });
   }
+  const client = await db.getClient();
   try {
-    const goalCheck = await db.query('SELECT id, status FROM savings_goals WHERE id = $1 AND user_id = $2', [goalId, req.user.id]);
-    if (goalCheck.rows.length === 0) return res.status(403).json({ error: 'Goal not found or not yours' });
+    await client.query('BEGIN');
+    const goalCheck = await client.query(
+      'SELECT id, status FROM savings_goals WHERE id = $1 AND user_id = $2 FOR UPDATE',
+      [goalId, req.user.id]
+    );
+    if (goalCheck.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: 'Goal not found or not yours' });
+    }
     // Match checkout: once a goal is finished its reward outcome is final,
     // so it must not keep accepting spends.
     if (goalCheck.rows[0].status !== 'active') {
+      await client.query('ROLLBACK');
       return res.status(400).json({ error: 'Goal is already completed — create a new goal to keep shopping.' });
     }
 
-    const productRes = await db.query('SELECT price, name FROM products WHERE id = $1', [productId]);
-    if (productRes.rows.length === 0) return res.status(404).json({ error: 'Product not found' });
-    
+    const productRes = await client.query('SELECT price, name FROM products WHERE id = $1', [productId]);
+    if (productRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Product not found' });
+    }
+
     const product = productRes.rows[0];
     const amount = -product.price;
 
-    const result = await db.query(
+    const result = await client.query(
       'INSERT INTO transaction_ledger (goal_id, amount, transaction_type, description) VALUES ($1, $2, $3, $4) RETURNING *',
       [goalId, amount, 'spend', `Bought ${product.name}`]
     );
-
+    await client.query('COMMIT');
     res.status(201).json({ message: `Bought ${product.name}!`, transaction: result.rows[0] });
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    try { await client.query('ROLLBACK'); } catch { /* already closed */ }
+    console.error('Direct buy failed:', err);
+    res.status(500).json({ error: 'Could not complete the purchase. Please try again.' });
+  } finally {
+    client.release();
   }
 });
 
@@ -687,6 +770,9 @@ app.post('/goals/:id/skip-time', authenticateToken, async (req, res) => {
     }
 
     const expiry = await advanceClock(req.user.id, goalId, days);
+    if (expiry.frozen) {
+      return res.status(400).json({ error: 'Goal is already completed — its timeline is frozen.' });
+    }
 
     if (expiry.expired) {
       return res.json({
@@ -699,7 +785,8 @@ app.post('/goals/:id/skip-time', authenticateToken, async (req, res) => {
     }
     res.json({ message: `${interval} skipped successfully!`, expired: false });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Skip time failed:', err);
+    res.status(500).json({ error: 'Could not move time forward. Please try again.' });
   }
 });
 
@@ -729,21 +816,35 @@ app.post('/transactions', authenticateToken, async (req, res) => {
   if (transaction_type === 'refund' && value < 0) {
     return res.status(400).json({ error: 'Refund amounts must be positive' });
   }
+  const client = await db.getClient();
   try {
-    const goalCheck = await db.query('SELECT id, status FROM savings_goals WHERE id = $1 AND user_id = $2', [goalId, req.user.id]);
-    if (goalCheck.rows.length === 0) return res.status(403).json({ error: 'Goal not found or not yours' });
+    await client.query('BEGIN');
+    const goalCheck = await client.query(
+      'SELECT id, status FROM savings_goals WHERE id = $1 AND user_id = $2 FOR UPDATE',
+      [goalId, req.user.id]
+    );
+    if (goalCheck.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: 'Goal not found or not yours' });
+    }
     // Refunds stay allowed (they restore savings); new outflows on a finished
     // goal would rewrite a reward outcome that was already decided.
     if (goalCheck.rows[0].status !== 'active' && value < 0) {
+      await client.query('ROLLBACK');
       return res.status(400).json({ error: 'Goal is already completed — only refunds can be recorded.' });
     }
-    const result = await db.query(
+    const result = await client.query(
       'INSERT INTO transaction_ledger (goal_id, amount, transaction_type, description) VALUES ($1, $2, $3, $4) RETURNING *',
       [goalId, value, transaction_type, description || null]
     );
+    await client.query('COMMIT');
     res.status(201).json(result.rows[0]);
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    try { await client.query('ROLLBACK'); } catch { /* already closed */ }
+    console.error('Create transaction failed:', err);
+    res.status(400).json({ error: 'Could not record the transaction. Please try again.' });
+  } finally {
+    client.release();
   }
 });
 
@@ -752,7 +853,8 @@ app.get('/rewards', authenticateToken, async (req, res) => {
     const result = await db.query('SELECT * FROM rewards WHERE user_id = $1 ORDER BY earned_at', [req.user.id]);
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Load rewards failed:', err);
+    res.status(500).json({ error: 'Could not load your rewards. Please try again.' });
   }
 });
 
@@ -769,31 +871,39 @@ app.get('/circles', authenticateToken, async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Load circles failed:', err);
+    res.status(500).json({ error: 'Could not load your circles. Please try again.' });
   }
 });
 
 app.post('/circles', authenticateToken, async (req, res) => {
-  const circle_name = req.body.circle_name?.trim();
+  const circle_name = str(req.body.circle_name).trim();
   if (!circle_name) {
     return res.status(400).json({ error: 'Circle name is required' });
   }
   if (circle_name.length > 100) {
     return res.status(400).json({ error: 'Circle name is too long (max 100 characters)' });
   }
+  const client = await db.getClient();
   try {
-    const result = await db.query(
+    await client.query('BEGIN');
+    const result = await client.query(
       'INSERT INTO peer_circles (circle_name, created_by) VALUES ($1, $2) RETURNING *',
       [circle_name, req.user.id]
     );
     const circle = result.rows[0];
-    await db.query(
+    await client.query(
       'INSERT INTO circle_members (circle_id, user_id) VALUES ($1, $2)',
       [circle.id, req.user.id]
     );
+    await client.query('COMMIT');
     res.status(201).json(circle);
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    try { await client.query('ROLLBACK'); } catch { /* already closed */ }
+    console.error('Create circle failed:', err);
+    res.status(400).json({ error: 'Could not create the circle. Please try again.' });
+  } finally {
+    client.release();
   }
 });
 
@@ -811,7 +921,8 @@ app.post('/circles/join', authenticateToken, async (req, res) => {
     );
     res.json({ message: 'Joined circle successfully!' });
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    console.error('Join circle failed:', err);
+    res.status(400).json({ error: 'Could not join the circle. Please try again.' });
   }
 });
 
@@ -844,7 +955,8 @@ app.delete('/circles/:id/leave', authenticateToken, async (req, res) => {
     );
     res.json({ message: 'Left circle.' });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Leave circle failed:', err);
+    res.status(500).json({ error: 'Could not leave the circle. Please try again.' });
   }
 });
 
@@ -863,7 +975,8 @@ app.delete('/circles/:id', authenticateToken, async (req, res) => {
     await db.query('DELETE FROM peer_circles WHERE id = $1', [circleId]);
     res.json({ message: 'Circle deleted.' });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Delete circle failed:', err);
+    res.status(500).json({ error: 'Could not delete the circle. Please try again.' });
   }
 });
 
@@ -899,8 +1012,8 @@ app.get('/leaderboard/:circleId', authenticateToken, async (req, res) => {
     const result = await db.query(query, [circleId]);
     res.json(result.rows);
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: err.message });
+    console.error('Leaderboard failed:', err);
+    res.status(500).json({ error: 'Could not load the leaderboard. Please try again.' });
   }
 });
 
@@ -925,12 +1038,13 @@ app.post('/circles/invite', authenticateToken, async (req, res) => {
     );
     res.json({ invite_token: token });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Create invite failed:', err);
+    res.status(500).json({ error: 'Could not create an invite link. Please try again.' });
   }
 });
 
 app.post('/circles/join-invite', authenticateToken, async (req, res) => {
-  const token = req.body.token?.trim();
+  const token = str(req.body.token).trim();
   if (!token) {
     return res.status(400).json({ error: 'Invite token is required' });
   }
@@ -946,7 +1060,8 @@ app.post('/circles/join-invite', authenticateToken, async (req, res) => {
     // Multi-use token: stays valid for other friends until expiry.
     res.json({ message: 'Joined circle via invite!', circle_id: circleId });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Join by invite failed:', err);
+    res.status(500).json({ error: 'Could not join the circle. Please try again.' });
   }
 });
 
@@ -969,7 +1084,8 @@ app.get('/circles/invite/:token', async (req, res) => {
     }
     res.json(result.rows[0]);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Invite preview failed:', err);
+    res.status(500).json({ error: 'Could not load the invite link. Please try again.' });
   }
 });
 
@@ -978,10 +1094,22 @@ app.use((req, res) => {
 });
 
 // Central error handler: keep failures as JSON (never HTML or an empty 500) and
-// make sure the real stack reaches the platform logs.
+// make sure the real stack reaches the platform logs. Body-parser errors carry
+// their own 4xx status (e.g. malformed JSON -> 400, too large -> 413); respect
+// it instead of turning every client mistake into a 500.
 app.use((err, _req, res, _next) => {
   console.error('Unhandled request error:', err);
   if (res.headersSent) return res.end();
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Request body is not valid JSON.' });
+  }
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Request body is too large.' });
+  }
+  const status = Number(err.status || err.statusCode) || 500;
+  if (status >= 400 && status < 500) {
+    return res.status(status).json({ error: 'Invalid request. Please check the input and try again.' });
+  }
   res.status(500).json({ error: 'Internal server error. Please try again.' });
 });
 

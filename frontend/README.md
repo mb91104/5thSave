@@ -1,16 +1,15 @@
-# React + Vite
+# 5thSave — Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React 19 + Vite single-page frontend for 5thSave.
 
-Currently, two official plugins are available:
+- Calls the API at `/api` (proxied to `http://localhost:3000` in dev by `vite.config.js`).
+- Session state lives in an `httpOnly` cookie set by the backend; no token is stored in JavaScript.
+- Pages: Dashboard (goals, rewards, charts), Buy (shop, cart, checkout), Report (spending breakdown), Circles (leaderboard, invites).
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+```bash
+npm run dev      # http://localhost:5173 (backend must be running)
+npm run build    # production bundle in dist/
+npm run lint     # oxlint
+```
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+See the root [README](../README.md) for setup, database, and deployment instructions.

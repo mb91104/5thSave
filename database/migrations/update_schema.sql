@@ -80,3 +80,17 @@ UPDATE peer_circles pc SET created_by = sub.uid FROM (
   SELECT DISTINCT ON (circle_id) circle_id, user_id AS uid
   FROM circle_members ORDER BY circle_id, joined_at
 ) sub WHERE sub.circle_id = pc.id AND pc.created_by IS NULL;
+
+-- 6. One reward row per (user, goal, checkpoint).
+-- Makes reward granting idempotent under concurrent completion requests.
+-- Remove any pre-existing duplicates (keep the earliest row) before adding
+-- the unique index, then create it if missing.
+DELETE FROM rewards a
+USING rewards b
+WHERE a.id > b.id
+  AND a.user_id = b.user_id
+  AND a.goal_id = b.goal_id
+  AND a.checkpoint_percentage = b.checkpoint_percentage;
+
+CREATE UNIQUE INDEX IF NOT EXISTS rewards_user_goal_checkpoint_uidx
+    ON rewards (user_id, goal_id, checkpoint_percentage);
