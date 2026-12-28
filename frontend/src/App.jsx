@@ -242,7 +242,11 @@ function App() {
   }, [goals, rewards]);
 
   const goalChartData = useMemo(
-    () => goals.slice(0, 7).map((g) => ({ name: `#${g.id}`, limit: Number(g.amount_limit) || 0 })),
+    () => goals.slice(0, 7).map((g) => ({
+      name: `#${g.id}`,
+      Limit: Number(g.amount_limit) || 0,
+      Spent: Number(g.total_spent) || 0,
+    })),
     [goals]
   );
 
@@ -284,7 +288,7 @@ function App() {
     const saved = Math.min(100, Math.max(0, stats.savedPct));
     return [
       { name: 'Saved', value: saved },
-      { name: 'Left', value: 100 - saved },
+      { name: 'Spent', value: 100 - saved },
     ];
   }, [stats.savedPct]);
 
@@ -962,7 +966,7 @@ function App() {
 
                 <div className="chart-box">
                   <h4>You saved</h4>
-                  <p>Saved vs what is left.</p>
+                  <p>Saved vs spent.</p>
                   <div style={{ height: 180 }}>
                     {loadingData
                       ? <div className="skeleton" style={{ height: '100%' }} />
@@ -976,13 +980,13 @@ function App() {
 
                 <div className="chart-box">
                   <h4>Budget by goal</h4>
-                  <p>Limit set per goal.</p>
-                  <div style={{ height: 160 }}>
+                  <p>{goals.length > 7 ? 'Limit vs spent (first 7 goals).' : 'Limit vs spent per goal.'}</p>
+                  <div style={{ height: 170 }}>
                     {loadingData
                       ? <div className="skeleton" style={{ height: '100%' }} />
                       : goalChartData.length ? (
                         <Suspense fallback={<ChartFallback />}>
-                          <Chart kind="goals" data={goalChartData} />
+                          <Chart kind="goals" data={goalChartData} formatValue={inr} />
                         </Suspense>
                       ) : <p>No data yet.</p>}
                   </div>
