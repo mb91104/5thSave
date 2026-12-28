@@ -573,19 +573,28 @@ async function advanceClock(userId, goalId, days) {
       await client.query('ROLLBACK');
       return { expired: false, frozen: true };
     }
+    // Never move start_date to or past end_date: the schema enforces
+    // end_date > start_date, and a skip that reaches the end of the window
+    // should complete the goal instead of shifting dates beyond it.
     const updated = await client.query(
       `UPDATE savings_goals
-       SET start_date = start_date + $1 * INTERVAL '1 day'
+       SET start_date = CASE
+             WHEN start_date + $1::double precision * INTERVAL '1 day' < end_date
+               THEN start_date + $1::double precision * INTERVAL '1 day'
+             ELSE start_date
+           END,
+           status = CASE
+             WHEN start_date + $1::double precision * INTERVAL '1 day' >= end_date THEN 'completed'
+             ELSE status
+           END
        WHERE id = $2 AND user_id = $3
-       RETURNING start_date, end_date`,
+       RETURNING start_date, end_date, status`,
       [days, goalId, userId]
     );
-    const { start_date, end_date } = updated.rows[0];
-    if (new Date(start_date) < new Date(end_date)) {
+    if (updated.rows[0].status !== 'completed') {
       await client.query('COMMIT');
       return { expired: false };
     }
-    await client.query("UPDATE savings_goals SET status = 'completed' WHERE id = $1", [goalId]);
     const { granted, saverScore, totalSpent } = await checkAndAwardRewards(userId, goalId, client);
     await client.query('COMMIT');
     return { expired: true, rewards: granted, saver_score: saverScore, total_spent: totalSpent };

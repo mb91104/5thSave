@@ -78,6 +78,14 @@ chk "net-spend-saver-70" '"saver_score":70' "$(curl -s -X POST $BASE/goals/$G3/e
 curl -s -X DELETE $BASE/goals/$G3 -b "$JAR" > /dev/null
 chk "skip-day" 'skipped successfully' "$(curl -s -X POST $BASE/goals/$G/skip-time -b "$JAR" -H 'Content-Type: application/json' -d '{"interval":"day"}')"
 chk "skip-bad-400" 'Invalid interval' "$(curl -s -X POST $BASE/goals/$G/skip-time -b "$JAR" -H 'Content-Type: application/json' -d '{"interval":"year"}')"
+# A skip longer than the remaining window must complete the goal, not hit the
+# end_date > start_date CHECK constraint and fail with a 500.
+G4=$(curl -s -X POST $BASE/goals -b "$JAR" -H 'Content-Type: application/json' -d '{"amount_limit":1000,"start_date":"2026-10-01","end_date":"2026-10-08"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
+SKIP_MONTH=$(curl -s -X POST $BASE/goals/$G4/skip-time -b "$JAR" -H 'Content-Type: application/json' -d '{"interval":"month"}')
+chk "skip-month-expires" '"expired":true' "$SKIP_MONTH"
+chk "skip-month-saver-100" '"saver_score":100' "$SKIP_MONTH"
+chk "skip-completed-400" 'already completed' "$(curl -s -X POST $BASE/goals/$G4/skip-time -b "$JAR" -H 'Content-Type: application/json' -d '{"interval":"month"}')"
+curl -s -X DELETE $BASE/goals/$G4 -b "$JAR" > /dev/null
 
 C=$(curl -s -X POST $BASE/circles -b "$JAR" -H 'Content-Type: application/json' -d '{"circle_name":"Smoke Circle"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
 chk "create-circle" '.' "$C"

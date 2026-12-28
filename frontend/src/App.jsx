@@ -476,8 +476,12 @@ function App() {
     const start = new Date(goal.start_date);
     const daysLeft = Math.max(0, Math.ceil((end.getTime() - start.getTime()) / 86400000));
     if (Number.isFinite(daysLeft) && days >= daysLeft) {
-      const label = daysLeft <= 0 ? 'now' : `in ${daysLeft} day${daysLeft === 1 ? '' : 's'}`;
-      if (!window.confirm(`This skip will close Goal #${goal.id} ${label} and finalize its rewards. Continue?`)) return;
+      const closed = daysLeft <= 0
+        ? 'now'
+        : daysLeft === 1
+          ? 'now — its window ends in 1 day'
+          : `now — its window ends in ${daysLeft} days`;
+      if (!window.confirm(`This ${days}-day skip closes Goal #${goal.id} ${closed} and finalizes its rewards. Continue?`)) return;
     }
     try {
       const res = await api.post(`/goals/${goal.id}/skip-time`, { interval });
