@@ -142,8 +142,8 @@ const signSessionToken = (user) => jwt.sign(
 
 const readSessionToken = (req) => {
   const authHeader = req.headers['authorization'];
-  const bearer = authHeader && authHeader.split(' ')[1];
-  return req.cookies?.[SESSION_COOKIE] || bearer || null;
+  const match = typeof authHeader === 'string' ? authHeader.match(/^Bearer\s+(.+)$/i) : null;
+  return req.cookies?.[SESSION_COOKIE] || match?.[1] || null;
 };
 
 // Middleware to verify the session cookie (or a Bearer token for API clients)
@@ -156,7 +156,9 @@ const authenticateToken = (req, res, next) => {
   }
 
   jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] }, (err, user) => {
-    if (err) return res.status(401).json({ error: 'Session expired. Please sign out and sign in again.' });
+    if (err || !user || !Number.isInteger(user.id) || user.id <= 0) {
+      return res.status(401).json({ error: 'Session expired. Please sign out and sign in again.' });
+    }
     req.user = user;
     next();
   });
@@ -201,6 +203,9 @@ const sendDbUnavailable = (res) => res.status(503).json({
 const str = (value) => (typeof value === 'string' ? value : '');
 const normalizeEmail = (email) => str(email).trim().toLowerCase();
 const isValidEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+// Used when an email is not found so login takes the same time whether or not
+// the account exists (prevents account enumeration via response timing).
+const DUMMY_PASSWORD_HASH = '$2b$10$Ff2SWfAm6V6un9ayR2g11eYRo/.78./040wl9M/dHoo84G0svrhzu';
 
 app.get('/auth/me', authenticateToken, async (req, res) => {
   try {
@@ -225,8 +230,14 @@ app.post('/auth/register', authLimiter, async (req, res) => {
   if (username.length > 50) {
     return res.status(400).json({ error: 'Username must be 50 characters or fewer' });
   }
+  if (/[\u0000-\u001f\u007f]/.test(username)) {
+    return res.status(400).json({ error: 'Username contains invalid characters' });
+  }
   if (!isValidEmail(email)) {
     return res.status(400).json({ error: 'Enter a valid email address' });
+  }
+  if (email.length > 100) {
+    return res.status(400).json({ error: 'Email must be 100 characters or fewer' });
   }
   if (password.length < 6) {
     return res.status(400).json({ error: 'Password must be at least 6 characters' });
@@ -235,6 +246,15 @@ app.post('/auth/register', authLimiter, async (req, res) => {
     return res.status(400).json({ error: 'Password is too long (max 72 bytes)' });
   }
   try {
+    // Prevent usernames/emails that differ only by letter case (leaderboard
+    // identity spoofing). Emails are normalized above; usernames are not.
+    const existing = await db.query(
+      'SELECT 1 FROM users WHERE LOWER(email) = LOWER($1) OR LOWER(username) = LOWER($2) LIMIT 1',
+      [email, username]
+    );
+    if (existing.rows.length) {
+      return res.status(409).json({ error: 'Username or email is already taken' });
+    }
     const hashedPassword = await bcrypt.hash(password, 10);
     const result = await db.query(
       'INSERT INTO users (username, email, password_hash) VALUES ($1, $2, $3) RETURNING id, username',
@@ -264,13 +284,11 @@ app.post('/auth/login', authLimiter, async (req, res) => {
   }
   try {
     // LOWER() keeps older mixed-case accounts (e.g. Mb91104@Gmail.com) working.
-    const result = await db.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1)', [email]);
+    const result = await db.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1', [email]);
     const user = result.rows[0];
-    if (!user) {
-      return res.status(401).json({ error: 'Invalid credentials' });
-    }
-    const match = await bcrypt.compare(password, user.password_hash);
-    if (!match) {
+    // Always run bcrypt so missing accounts are not distinguishable by timing.
+    const match = await bcrypt.compare(password, user?.password_hash || DUMMY_PASSWORD_HASH);
+    if (!user || !match) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
     setSessionCookie(res, signSessionToken(user));
@@ -881,11 +899,24 @@ app.post('/transactions', authenticateToken, async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(403).json({ error: 'Goal not found or not yours' });
     }
-    // Refunds stay allowed (they restore savings); new outflows on a finished
-    // goal would rewrite a reward outcome that was already decided.
-    if (goalCheck.rows[0].status !== 'active' && value < 0) {
+    // A completed goal's ledger is final: rewards and leaderboard scores were
+    // decided at completion, so no later entries may rewrite the outcome.
+    if (goalCheck.rows[0].status !== 'active') {
       await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'Goal is already completed — only refunds can be recorded.' });
+      return res.status(400).json({ error: 'Goal is already completed — its ledger is frozen.' });
+    }
+    // Refunds/positive adjustments cannot create money out of thin air: they
+    // may only undo spending already recorded on this goal.
+    if (value > 0) {
+      const ledgerRes = await client.query(
+        'SELECT COALESCE(SUM(amount), 0)::float AS net FROM transaction_ledger WHERE goal_id = $1',
+        [goalId]
+      );
+      const net = Number(ledgerRes.rows[0].net) || 0;
+      if (net + value > 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Refund exceeds recorded spending for this goal.' });
+      }
     }
     const result = await client.query(
       'INSERT INTO transaction_ledger (goal_id, amount, transaction_type, description) VALUES ($1, $2, $3, $4) RETURNING *',
@@ -961,24 +992,8 @@ app.post('/circles', authenticateToken, async (req, res) => {
   }
 });
 
-app.post('/circles/join', authenticateToken, async (req, res) => {
-  const circle_id = Number(req.body.circle_id);
-  if (!Number.isInteger(circle_id) || circle_id <= 0) {
-    return res.status(400).json({ error: 'Valid circle_id is required' });
-  }
-  try {
-    const circle = await db.query('SELECT id FROM peer_circles WHERE id = $1', [circle_id]);
-    if (circle.rows.length === 0) return res.status(404).json({ error: 'Circle not found' });
-    await db.query(
-      'INSERT INTO circle_members (circle_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
-      [circle_id, req.user.id]
-    );
-    res.json({ message: 'Joined circle successfully!' });
-  } catch (err) {
-    console.error('Join circle failed:', err);
-    res.status(400).json({ error: 'Could not join the circle. Please try again.' });
-  }
-});
+// NOTE: There is deliberately no join-by-circle-id route. Circles are private
+// and can only be joined through a valid invite token (/circles/join-invite).
 
 // Leave a circle. If you were the last member the circle (and its
 // invites) is removed; if you were the creator, creator passes to the
@@ -1085,7 +1100,7 @@ app.post('/circles/invite', authenticateToken, async (req, res) => {
     const memberCheck = await db.query('SELECT 1 FROM circle_members WHERE circle_id = $1 AND user_id = $2', [circle_id, req.user.id]);
     if (memberCheck.rows.length === 0) return res.status(403).json({ error: 'You must be a member to invite others' });
 
-    const token = crypto.randomBytes(9).toString('base64url');
+    const token = crypto.randomBytes(16).toString('base64url');
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + 7);
 

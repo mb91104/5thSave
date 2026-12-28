@@ -120,6 +120,14 @@ BEGIN
       CHECK (end_date > start_date) NOT VALID;
   END IF;
 
+  -- Case-insensitive unique username so a new account cannot spoof an
+  -- existing leaderboard name by changing letter case.
+  IF NOT EXISTS (
+    SELECT 1 FROM users GROUP BY LOWER(username) HAVING COUNT(*) > 1
+  ) THEN
+    EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS users_username_lower_uidx ON users (LOWER(username))';
+  END IF;
+
   -- Case-insensitive unique email (the backend normalizes emails to lowercase).
   -- Skip on legacy databases that already contain case-duplicate accounts so
   -- db:init never fails or deletes user data; new databases always get it.

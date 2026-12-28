@@ -51,6 +51,7 @@ chk "login" '"username"' "$(curl -s -D "$LOGIN_HEADERS" -c "$JAR" -X POST $BASE/
 chk "login-sets-cookie" 'fifthsave_session' "$(grep -i '^set-cookie' "$LOGIN_HEADERS")"
 chk "auth/me" "$E" "$(curl -s $BASE/auth/me -b "$JAR")"
 chk "bad-login-401" 'Invalid credentials' "$(curl -s -X POST $BASE/auth/login -H 'Content-Type: application/json' -d '{"email":"nope@x.com","password":"secret123"}')"
+chk "register-dupe-username-case" 'already taken' "$(curl -s -X POST $BASE/auth/register -H 'Content-Type: application/json' -d "{\"username\":\"${TAG^^}\",\"email\":\"${TAG}c@test.com\",\"password\":\"secret123\"}")"
 chk "noauth-401" 'Not signed in' "$(curl -s $BASE/goals)"
 
 G=$(curl -s -X POST $BASE/goals -b "$JAR" -H 'Content-Type: application/json' -d '{"amount_limit":1000,"start_date":"2026-10-01","end_date":"2026-10-08"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
@@ -70,6 +71,10 @@ chk "checkout-empty-400" 'Cart is empty' "$(curl -s -X POST $BASE/shop/checkout 
 chk "orders" 'product_name' "$(curl -s $BASE/orders -b "$JAR")"
 chk "txn-spend" '"transaction_type":"spend"' "$(curl -s -X POST $BASE/transactions -b "$JAR" -H 'Content-Type: application/json' -d "{\"goal_id\":$G,\"amount\":-50,\"transaction_type\":\"spend\"}")"
 chk "txn-badsign-400" 'must be negative' "$(curl -s -X POST $BASE/transactions -b "$JAR" -H 'Content-Type: application/json' -d "{\"goal_id\":$G,\"amount\":50,\"transaction_type\":\"spend\"}")"
+# A refund with no prior spending must not mint fake savings/leaderboard score.
+G5=$(curl -s -X POST $BASE/goals -b "$JAR" -H 'Content-Type: application/json' -d '{"amount_limit":1000,"start_date":"2026-10-01","end_date":"2026-10-08"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
+chk "txn-fake-refund-400" 'exceeds recorded spending' "$(curl -s -X POST $BASE/transactions -b "$JAR" -H 'Content-Type: application/json' -d "{\"goal_id\":$G5,\"amount\":500,\"transaction_type\":\"refund\"}")"
+curl -s -X DELETE $BASE/goals/$G5 -b "$JAR" > /dev/null
 # Net-spend check on its own goal: spend 800, refund 500 -> saver must be 70, not 20.
 G3=$(curl -s -X POST $BASE/goals -b "$JAR" -H 'Content-Type: application/json' -d '{"amount_limit":1000,"start_date":"2026-10-01","end_date":"2026-10-08"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
 curl -s -X POST $BASE/transactions -b "$JAR" -H 'Content-Type: application/json' -d "{\"goal_id\":$G3,\"amount\":-800,\"transaction_type\":\"spend\"}" > /dev/null
@@ -90,6 +95,7 @@ curl -s -X DELETE $BASE/goals/$G4 -b "$JAR" > /dev/null
 C=$(curl -s -X POST $BASE/circles -b "$JAR" -H 'Content-Type: application/json' -d '{"circle_name":"Smoke Circle"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
 chk "create-circle" '.' "$C"
 chk "list-circles" 'Smoke Circle' "$(curl -s $BASE/circles -b "$JAR")"
+chk "open-join-removed" 'Not found' "$(curl -s -X POST $BASE/circles/join -b "$JAR" -H 'Content-Type: application/json' -d "{\"circle_id\":$C}")"
 INV=$(curl -s -X POST $BASE/circles/invite -b "$JAR" -H 'Content-Type: application/json' -d "{\"circle_id\":$C}" | python3 -c "import sys,json; print(json.load(sys.stdin)['invite_token'])")
 chk "invite" '.' "$INV"
 chk "invite-preview" 'Smoke Circle' "$(curl -s $BASE/circles/invite/$INV)"
@@ -102,8 +108,8 @@ chk "leave" 'Left circle' "$(curl -s -X DELETE $BASE/circles/$C/leave -b "$JAR2"
 chk "end-goal" 'saver_score' "$(curl -s -X POST $BASE/goals/$G/end -b "$JAR" -d '{}')"
 chk "re-end-400" 'already finished' "$(curl -s -X POST $BASE/goals/$G/end -b "$JAR" -d '{}')"
 chk "buy-completed-400" 'already completed' "$(curl -s -X POST $BASE/shop/buy -b "$JAR" -H 'Content-Type: application/json' -d "{\"productId\":$PID,\"goalId\":$G}")"
-chk "txn-spend-completed-400" 'only refunds' "$(curl -s -X POST $BASE/transactions -b "$JAR" -H 'Content-Type: application/json' -d "{\"goal_id\":$G,\"amount\":-10,\"transaction_type\":\"spend\"}")"
-chk "txn-refund-completed-ok" '"transaction_type":"refund"' "$(curl -s -X POST $BASE/transactions -b "$JAR" -H 'Content-Type: application/json' -d "{\"goal_id\":$G,\"amount\":10,\"transaction_type\":\"refund\"}")"
+chk "txn-spend-completed-400" 'already completed' "$(curl -s -X POST $BASE/transactions -b "$JAR" -H 'Content-Type: application/json' -d "{\"goal_id\":$G,\"amount\":-10,\"transaction_type\":\"spend\"}")"
+chk "txn-refund-completed-400" 'already completed' "$(curl -s -X POST $BASE/transactions -b "$JAR" -H 'Content-Type: application/json' -d "{\"goal_id\":$G,\"amount\":10,\"transaction_type\":\"refund\"}")"
 chk "rewards" 'checkpoint_percentage' "$(curl -s $BASE/rewards -b "$JAR")"
 chk "clear-rewards" 'Cleared' "$(curl -s -X DELETE $BASE/goals/$G/rewards -b "$JAR")"
 chk "del-goal" 'deleted' "$(curl -s -X DELETE $BASE/goals/$G -b "$JAR")"
